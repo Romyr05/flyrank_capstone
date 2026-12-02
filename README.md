@@ -51,12 +51,16 @@ The app refuses to start with a key that is not `sk_test_…`, so live mode cann
 
 ## Demo tenants
 
-The seed creates two tenants, both on the Free plan. Send the key in the `X-API-Key` header.
+The seed creates three tenants. Send the key in the `X-API-Key` header.
 
-| Tenant        | API key             |
-| ------------- | ------------------- |
-| Demo Tenant A | `demo_key_tenant_a` |
-| Demo Tenant B | `demo_key_tenant_b` |
+| Tenant        | API key             | Starts as                                       |
+| ------------- | ------------------- | ----------------------------------------------- |
+| Demo Tenant A | `demo_key_tenant_a` | Free                                            |
+| Demo Tenant B | `demo_key_tenant_b` | Free                                            |
+| Demo Tenant C | `demo_key_tenant_c` | Pro, `past_due`: every `POST /generate` → `402` |
+
+Tenant C's subscription row is seeded demo data (`sub_demo_past_due`), not a real Stripe subscription. It exists so the
+`402` path can be probed without a Stripe account. Every other subscription row comes from Stripe through the webhook.
 
 These keys are for local demo data only. Only their SHA-256 hashes are stored in the database.
 
