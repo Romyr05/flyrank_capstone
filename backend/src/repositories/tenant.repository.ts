@@ -10,6 +10,17 @@ export async function lockTenant(tx: Tx, tenantId: string): Promise<void> {
     .for("update");
 }
 
+export async function setTenantStripeCustomerId(
+  tx: Tx,
+  tenantId: string,
+  stripeCustomerId: string,
+): Promise<void> {
+  await tx
+    .update(tenants)
+    .set({ stripeCustomerId })
+    .where(eq(tenants.id, tenantId));
+}
+
 export async function findTenantIdByApiKeyHash(
   apiKeyHash: string,
 ): Promise<string | undefined> {

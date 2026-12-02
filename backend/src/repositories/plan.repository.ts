@@ -12,6 +12,17 @@ export async function findPlanById(
   return row;
 }
 
+export async function findPlanByStripePriceId(
+  tx: Tx,
+  stripePriceId: string,
+): Promise<PlanRow | undefined> {
+  const [row] = await tx
+    .select()
+    .from(plans)
+    .where(eq(plans.stripePriceId, stripePriceId));
+  return row;
+}
+
 export async function findSubscriptionWithPlan(tx: Tx, tenantId: string) {
   const [row] = await tx
     .select({ status: subscriptions.status, plan: plans })
