@@ -7,6 +7,11 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --parallel -r dev",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "db:generate": "pnpm --filter @capstone/backend db:generate",
+    "db:migrate": "pnpm --filter @capstone/backend db:migrate",
+    "db:studio": "pnpm --filter @capstone/backend db:studio",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
