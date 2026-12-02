@@ -1,0 +1,29 @@
+name: usage-metering-billing-engine
+run: pnpm start
+seed: pnpm db:seed
+setup:
+  - pnpm install
+  - cp .env.example .env
+base_url: http://localhost:3000
+auth:
+  header: X-API-Key
+  demo_keys:
+    tenant_a: demo_key_tenant_a
+    tenant_b: demo_key_tenant_b
+    tenant_c_past_due: demo_key_tenant_c
+endpoints:
+  - method: GET
+    path: /health
+  - method: POST
+    path: /generate
+    headers: [X-API-Key, Idempotency-Key]
+    body: '{"input_tokens":10000,"cached_input_tokens":4000,"output_tokens":3000,"reasoning_tokens":1000}'
+  - method: GET
+    path: /usage
+    headers: [X-API-Key]
+  - method: POST
+    path: /billing/checkout
+    headers: [X-API-Key]
+  - method: POST
+    path: /webhooks/stripe
+    headers: [Stripe-Signature]

@@ -1,7 +1,8 @@
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
+import { env } from "../config/env";
 import { hashApiKey } from "../utils/apiKey";
 import { db, pool } from "./client";
-import { plans, tenants } from "./schema";
+import { plans, subscriptions, tenants } from "./schema";
 
 const planRows = [
   {
@@ -10,6 +11,7 @@ const planRows = [
     apiCallLimit: 1_000,
     tokenLimit: 100_000,
     monthlyPriceCents: 0,
+    stripePriceId: null,
   },
   {
     id: "pro",
@@ -17,13 +19,20 @@ const planRows = [
     apiCallLimit: 10_000,
     tokenLimit: 1_000_000,
     monthlyPriceCents: 2_000,
+    stripePriceId: env.STRIPE_PRO_PRICE_ID,
   },
 ];
 
 const demoTenants = [
   { name: "Demo Tenant A", apiKey: "demo_key_tenant_a" },
   { name: "Demo Tenant B", apiKey: "demo_key_tenant_b" },
+  { name: "Demo Tenant C", apiKey: "demo_key_tenant_c" },
 ];
+
+const pastDueDemo = {
+  apiKey: "demo_key_tenant_c",
+  stripeSubscriptionId: "sub_demo_past_due",
+};
 
 try {
   await db.transaction(async (tx) => {
@@ -43,6 +52,21 @@ try {
         })),
       )
       .onConflictDoNothing({ target: tenants.apiKeyHash });
+
+    const [pastDueTenant] = await tx
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.apiKeyHash, hashApiKey(pastDueDemo.apiKey)));
+
+    await tx
+      .insert(subscriptions)
+      .values({
+        tenantId: pastDueTenant!.id,
+        planId: "pro",
+        stripeSubscriptionId: pastDueDemo.stripeSubscriptionId,
+        status: "past_due",
+      })
+      .onConflictDoNothing({ target: subscriptions.tenantId });
   });
 
   const seededPlans = await db.select().from(plans);
