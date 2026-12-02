@@ -155,6 +155,147 @@ $ psql -c "select count(*) from usage_events … where tenant = 'Demo Tenant C'"
 
 ## Stripe
 
+Captured 2026-12-03 in Stripe **test mode** (API `2026-11-18.endive`), with webhooks forwarded by:
+
+```bash
+stripe listen --events checkout.session.completed,customer.subscription.updated,customer.subscription.deleted \
+  --forward-to localhost:3001/webhooks/stripe
+```
+
+`stripe listen` prints local time (UTC+8); database timestamps are UTC.
+
+### Subscription checkout works end-to-end (Probe 3: Free → Pro)
+
+Before checkout, tenant A is on Free:
+
+```
+{"tenant_id":"c64a563b-…","plan":"free",…,"api_calls":{"used":5,"limit":1000},"ai_tokens":{"used":17503,"limit":100000},…}
+```
+
+Start a Checkout session and pay on the hosted page with test card `4242 4242 4242 4242`:
+
+```
+$ curl -s -X POST $U/billing/checkout -H "$A"
+{"url":"https://checkout.stripe.com/g/pay/cs_test_…"}
+```
+
+Stripe delivers the signed event, and the API stores it and answers `200` right away:
+
+```
+2026-12-03 00:53:56   --> checkout.session.completed [evt_1UiGn0AeEChgX3wT9KJRXa6s]
+2026-12-03 00:53:56  <--  [200] POST http://localhost:3001/webhooks/stripe [evt_1UiGn0AeEChgX3wT9KJRXa6s]
+```
+
+The background worker processes it about 0.6 s later (first try, no retries) and writes the subscription it fetched from
+Stripe:
+
+```
+              id              |            type            |  status   | attempts |          received_at          |        processed_at
+------------------------------+----------------------------+-----------+----------+-------------------------------+----------------------------
+ evt_1UiGn0AeEChgX3wT9KJRXa6s | checkout.session.completed | processed |        0 | 2026-12-02 16:53:56.127174+00 | 2026-12-02 16:53:56.692+00
+
+     name      | plan_id | status |    stripe_subscription_id
+---------------+---------+--------+------------------------------
+ Demo Tenant A | pro     | active | sub_1UiGmzAeEChgX3wT3UB38RRS
+
+     name      | stripe_customer_id
+---------------+--------------------
+ Demo Tenant A | cus_VjkHaqaLl9wEci
+```
+
+`GET /usage` now shows the Pro limits and the $20 subscription:
+
+```
+{"tenant_id":"c64a563b-…","plan":"pro",…,"api_calls":{"used":5,"limit":10000},"ai_tokens":{"used":17503,"limit":1000000},"cost":{"token_cost_nanodollars":30252250,"token_cost_cents":3,"subscription_cents":2000,"total_cents":2003}}
+```
+
+A second checkout for the same tenant is refused:
+
+```
+HTTP/1.1 409 Conflict
+{"error":{"code":"ALREADY_SUBSCRIBED","message":"This tenant already has a Pro subscription"}}
+```
+
+### Forged webhooks are rejected (Probe 4)
+
+A fake "subscription deleted" event for tenant A's real subscription, with an invalid signature, and one with no
+signature at all:
+
+```
+$ psql -c "select count(*) from stripe_events"
+1
+
+$ curl -si -X POST $U/webhooks/stripe -H "$J" \
+    -H 'Stripe-Signature: t=1700000000,v1=0000000000000000000000000000000000000000000000000000000000000000' \
+    -d '{"id":"evt_forged","type":"customer.subscription.deleted","data":{"object":{"id":"sub_1UiGmzAeEChgX3wT3UB38RRS"}}}'
+HTTP/1.1 400 Bad Request
+{"error":{"code":"INVALID_SIGNATURE","message":"Stripe webhook signature verification failed"}}
+
+$ curl -si -X POST $U/webhooks/stripe -H "$J" -d '{}'
+HTTP/1.1 400 Bad Request
+{"error":{"code":"INVALID_SIGNATURE","message":"Stripe webhook signature verification failed"}}
+
+$ psql -c "select count(*) from stripe_events"
+1
+$ psql -c "select status from subscriptions where stripe_subscription_id = 'sub_1UiGmzAeEChgX3wT3UB38RRS'"
+active
+```
+
+Nothing was stored and the subscription is unchanged.
+
+### A replayed event is processed once (Probe 4)
+
+Stripe re-delivers the real event (`stripe events resend evt_1UiGn0AeEChgX3wT9KJRXa6s`):
+
+```
+2026-12-03 00:55:15   --> checkout.session.completed [evt_1UiGn0AeEChgX3wT9KJRXa6s]
+2026-12-03 00:55:15  <--  [200] POST http://localhost:3001/webhooks/stripe [evt_1UiGn0AeEChgX3wT9KJRXa6s]
+```
+
+The same event, validly signed, sent once more to show the response body:
+
+```
+200 {"received":true,"status":"duplicate"}
+```
+
+Still one row, `attempts` 0 and the original `processed_at`; the subscription's `updated_at` did not move:
+
+```
+              id              |  status   | attempts |        processed_at
+------------------------------+-----------+----------+----------------------------
+ evt_1UiGn0AeEChgX3wT9KJRXa6s | processed |        0 | 2026-12-02 16:53:56.692+00
+
+     name      | plan_id | status |          updated_at
+---------------+---------+--------+-------------------------------
+ Demo Tenant A | pro     | active | 2026-12-02 16:53:56.191013+00
+```
+
+### Cancellation updates the plan (Pro → Free)
+
+```
+$ stripe subscriptions cancel sub_1UiGmzAeEChgX3wT3UB38RRS --confirm
+
+2026-12-03 00:56:13   --> customer.subscription.deleted [evt_1UiGpEAeEChgX3wTmEiOm8QT]
+2026-12-03 00:56:13  <--  [200] POST http://localhost:3001/webhooks/stripe [evt_1UiGpEAeEChgX3wTmEiOm8QT]
+```
+
+```
+              id              |             type              |  status   | attempts |        processed_at
+------------------------------+-------------------------------+-----------+----------+----------------------------
+ evt_1UiGn0AeEChgX3wT9KJRXa6s | checkout.session.completed    | processed |        0 | 2026-12-02 16:53:56.692+00
+ evt_1UiGpEAeEChgX3wTmEiOm8QT | customer.subscription.deleted | processed |        0 | 2026-12-02 16:56:15.129+00
+
+     name      | plan_id |  status  |    stripe_subscription_id
+---------------+---------+----------+------------------------------
+ Demo Tenant A | pro     | canceled | sub_1UiGmzAeEChgX3wT3UB38RRS
+```
+
+`GET /usage` is back on Free limits with no subscription charge:
+
+```
+{"tenant_id":"c64a563b-…","plan":"free",…,"api_calls":{"used":5,"limit":1000},"ai_tokens":{"used":17503,"limit":100000},"cost":{"token_cost_nanodollars":30252250,"token_cost_cents":3,"subscription_cents":0,"total_cents":3}}
+```
+
 ## Costing Calculation Evidence
 
 Pinned rates (`backend/src/config/pricing.ts`), nano-dollars per token: input 1,000 · cached input 250 · output 4,000.
