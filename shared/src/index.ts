@@ -13,3 +13,13 @@ export const healthResponseSchema = z.object({
   status: z.literal("ok"),
 });
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
+// Shape of every error the backend sends (built by its central error handler).
+export const errorResponseSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    details: z.unknown().optional(),
+  }),
+});
+export type ErrorResponse = z.infer<typeof errorResponseSchema>;
