@@ -18,17 +18,36 @@ Requirements: Node.js 22.9+, pnpm, Docker.
 
 ```bash
 pnpm install
-cp .env.example .env                       # defaults work as-is for local development
-pnpm db:up                                 # start Postgres in Docker
-pnpm db:migrate                            # create the tables
-pnpm db:seed                               # insert the plans and the demo tenants
-pnpm --filter @capstone/backend dev        # API on http://localhost:3000
+cp .env.example .env    # placeholders boot the API; real Stripe test keys are only needed for checkout
+pnpm start              # start Postgres in Docker, apply migrations, run the API on http://localhost:3000
+pnpm db:seed            # in a second terminal: insert the plans and the demo tenants
 ```
+
+`pnpm start` is one command for `pnpm db:up` (waits until Postgres is healthy), `pnpm db:migrate` and the API. For
+development with reload, run those steps yourself and use `pnpm --filter @capstone/backend dev` instead.
 
 Postgres is published on host port **5433** (not the default 5432), so it doesn't clash with another local Postgres.
 Re-running `pnpm db:seed` is safe: plans are updated and existing demo tenants are left alone.
 
 Check it is up: `curl http://localhost:3000/health` → `{"status":"ok"}`.
+
+### Stripe (test mode only)
+
+Metering, quotas and `/usage` work without Stripe. For the checkout flow:
+
+1. In the Stripe dashboard (test mode), create a product "Pro" with a recurring $20 / month price.
+2. Put the test secret key (`sk_test_…`) in `STRIPE_SECRET` and the price ID (`price_…`) in `STRIPE_PRO_PRICE_ID`, then
+   re-run `pnpm db:seed` so the Pro plan points at that price.
+3. Forward webhooks with the [Stripe CLI](https://docs.stripe.com/stripe-cli) and copy the printed `whsec_…` into
+   `STRIPE_WEBHOOK_SECRET`, then restart the API:
+
+   ```bash
+   stripe listen \
+     --events checkout.session.completed,customer.subscription.updated,customer.subscription.deleted \
+     --forward-to localhost:3000/webhooks/stripe
+   ```
+
+The app refuses to start with a key that is not `sk_test_…`, so live mode cannot be used by accident.
 
 ## Demo tenants
 
@@ -138,14 +157,54 @@ curl http://localhost:3000/usage -H 'X-API-Key: demo_key_tenant_a'
 
 `200 {"status":"ok"}` when the API can reach the database, `503 DB_UNAVAILABLE` otherwise.
 
+### `POST /billing/checkout`
+
+Starts a Stripe Checkout for the Pro plan and returns its URL. Open it and pay with the test card
+`4242 4242 4242 4242`, any future expiry, any CVC.
+
+```bash
+curl -X POST http://localhost:3000/billing/checkout -H 'X-API-Key: demo_key_tenant_a'
+# {"url":"https://checkout.stripe.com/c/pay/cs_test_…"}
+```
+
+| Status | Code                     | When                                 |
+| ------ | ------------------------ | ------------------------------------ |
+| 409    | `ALREADY_SUBSCRIBED`     | The tenant is already on a paid plan |
+| 502    | `PAYMENT_PROVIDER_ERROR` | Stripe could not create the session  |
+
+After payment the tenant is on Pro within a few seconds (see the payment-sync path below), and `GET /usage` shows the
+Pro limits.
+
+### `POST /webhooks/stripe`
+
+Called by Stripe, not by clients. Handles `checkout.session.completed`, `customer.subscription.updated` and
+`customer.subscription.deleted`.
+
+| Status | Meaning                                                                                             |
+| ------ | --------------------------------------------------------------------------------------------------- |
+| 200    | `{"received":true,"status":"queued"}`, `"duplicate"` (already received) or `"ignored"` (other type) |
+| 400    | `INVALID_SIGNATURE`: the `Stripe-Signature` header does not match the raw body                      |
+
 ## Architecture
 
 ```
 Client ── X-API-Key, Idempotency-Key ──▶ Express
                                            │
    routes ─▶ middleware ─▶ controllers ─▶ services ─▶ repositories ─▶ PostgreSQL
-             (auth, zod)    (HTTP only)    (rules)      (SQL only)
+             (auth, zod)    (HTTP only)    (rules)      (SQL only)        ▲
+                                                                          │
+Stripe ── signed webhook ──▶ /webhooks/stripe ──▶ stripe_events ──────────┤
+                             (verify, dedupe)       (queue table)         │
+                                                          │               │
+                             worker (every 2 s) ◀── claim ┘               │
+                               └─▶ fetch subscription from Stripe ─▶ upsert subscriptions
 ```
+
+Three paths, each small:
+
+- **Metering path:** `POST /generate`, described below.
+- **Read path:** `GET /usage` sums this month's `usage_events` for the tenant and prices them.
+- **Payment-sync path:** Stripe → `POST /webhooks/stripe` → `stripe_events` → background worker → `subscriptions`.
 
 `POST /generate` runs as one database transaction:
 
@@ -162,21 +221,42 @@ The per-tenant row lock makes "check, then insert" one step, so concurrent retri
 requests at 999/1,000 cannot both pass. A unique constraint on `(tenant_id, idempotency_key)` backs this up at the
 database level.
 
-| Folder                     | Contents                                                          |
-| -------------------------- | ----------------------------------------------------------------- |
-| `backend/src/routes`       | Path → middleware → controller wiring                             |
-| `backend/src/middleware`   | Authentication, validation, central error handler                 |
-| `backend/src/controllers`  | Read the request, call a service, send the response               |
-| `backend/src/services`     | Metering, quota, pricing, entitlement and usage rules             |
-| `backend/src/repositories` | All database queries                                              |
-| `backend/src/config`       | Environment validation and pinned pricing constants               |
-| `backend/src/db`           | Drizzle schema, client and seed; migrations in `backend/drizzle/` |
-| `shared/src`               | API contracts shared by backend and frontend (zod schemas)        |
+The payment-sync path:
+
+```
+POST /webhooks/stripe
+  ─▶ verify the signature against the raw body       forged → 400, nothing stored
+  ─▶ INSERT stripe_events … ON CONFLICT DO NOTHING    replayed event id → "duplicate", nothing stored
+  ─▶ 200 right away
+
+worker, every 2 s, one transaction per event:
+  claim the oldest due event (SELECT … FOR UPDATE SKIP LOCKED)
+  ─▶ fetch the subscription from Stripe (current state, not the event snapshot)
+  ─▶ tenant from metadata.tenant_id, plan from the price id
+  ─▶ upsert the tenant's subscription row, mark the event processed
+  on error: roll back, retry after 10 s, 20 s, 40 s, 80 s; after 5 failures mark it failed and log [ALERT]
+```
+
+The database only changes through verified events. A tenant's plan comes from its subscription row: `active` /
+`trialing` → that plan, `past_due` / `unpaid` → `402`, anything else (or no row) → Free.
+
+| Folder                     | Contents                                                           |
+| -------------------------- | ------------------------------------------------------------------ |
+| `backend/src/routes`       | Path → middleware → controller wiring                              |
+| `backend/src/middleware`   | Authentication, validation, central error handler                  |
+| `backend/src/controllers`  | Read the request, call a service, send the response                |
+| `backend/src/services`     | Metering, quota, pricing, entitlement and usage rules              |
+| `backend/src/repositories` | All database queries                                               |
+| `backend/src/workers`      | Background job that applies queued Stripe events                   |
+| `backend/src/config`       | Environment validation, Stripe client and pinned pricing constants |
+| `backend/src/db`           | Drizzle schema, client and seed; migrations in `backend/drizzle/`  |
+| `shared/src`               | API contracts shared by backend and frontend (zod schemas)         |
 
 ## Scripts
 
 | Command                               | Does                                               |
 | ------------------------------------- | -------------------------------------------------- |
+| `pnpm start`                          | Start Postgres, apply migrations and run the API   |
 | `pnpm db:up` / `pnpm db:down`         | Start / stop the Postgres container (data is kept) |
 | `pnpm db:generate`                    | Generate a migration after editing the schema      |
 | `pnpm db:migrate`                     | Apply pending migrations                           |
@@ -185,3 +265,22 @@ database level.
 | `pnpm --filter @capstone/backend dev` | Run the API with reload                            |
 | `pnpm dev`                            | Run backend and frontend together                  |
 | `pnpm typecheck` / `pnpm lint`        | Type-check / lint every package                    |
+
+## Limitations
+
+- **Token cost is reported, not charged.** Stripe only collects the $20 Pro subscription. The per-request token cost is
+  calculated and shown in `/usage`, but there is no invoicing, overage billing or proration.
+- **AI usage is simulated.** The client sends the token counts; no model is called, so the counts are trusted as sent.
+- **Idempotency keys never expire.** A real system would drop them after about 24 hours.
+- **Replayed responses are equal, not byte-identical.** Stored responses are `jsonb`, which reorders keys, so a replay
+  has the same values in a different key order.
+- **The worker runs inside the API process.** It is safe to run several instances (`SKIP LOCKED`), but there is no
+  separate worker deployment.
+- **The failure alert is a log line.** After 5 failed attempts an event is marked `failed` and an `[ALERT]` line is
+  logged; nothing pages anyone, and failed events are not retried automatically after that.
+- **No reconciliation job.** If a webhook is never delivered, the database stays out of date until the next event for
+  that subscription.
+- **One subscription row per tenant.** A newer subscription replaces the old one. An older subscription's late event
+  can only update the row while it is still that tenant's current subscription.
+- **Usage is summed on every request.** Fine at this scale; a large tenant would need a running total.
+- **Local development only.** Demo API keys are fixed and printed in this README; there is no tenant sign-up.
