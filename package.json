@@ -7,8 +7,8 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --parallel -r dev",
-    "start": "docker compose up -d --wait && pnpm db:migrate && pnpm --filter @capstone/backend start",
-    "db:up": "docker compose up -d",
+    "start": "pnpm db:up && pnpm db:migrate && pnpm --filter @capstone/backend start",
+    "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:generate": "pnpm --filter @capstone/backend db:generate",
     "db:migrate": "pnpm --filter @capstone/backend db:migrate",

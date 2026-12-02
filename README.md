@@ -23,7 +23,7 @@ pnpm start              # start Postgres in Docker, apply migrations, run the AP
 pnpm db:seed            # in a second terminal: insert the plans and the demo tenants
 ```
 
-`pnpm start` is one command for `pnpm db:up` (waits until Postgres is healthy), `pnpm db:migrate` and the API. For
+`pnpm start` runs `pnpm db:up` (which waits until Postgres is healthy), `pnpm db:migrate` and the API, in that order. For
 development with reload, run those steps yourself and use `pnpm --filter @capstone/backend dev` instead.
 
 Postgres is published on host port **5433** (not the default 5432), so it doesn't clash with another local Postgres.
