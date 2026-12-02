@@ -9,6 +9,7 @@ import {
 } from "../repositories/stripeEvent.repository";
 import { upsertSubscription } from "../repositories/subscription.repository";
 import { setTenantStripeCustomerId } from "../repositories/tenant.repository";
+import { ACTIVE_STATUSES } from "./entitlement.service";
 
 const MAX_ATTEMPTS = 5;
 const BASE_RETRY_SECONDS = 10;
@@ -73,12 +74,18 @@ async function applyStripeEvent(tx: Tx, event: Stripe.Event): Promise<void> {
     throw new Error(`No plan matches Stripe price ${priceId ?? "(none)"}`);
   }
 
-  await upsertSubscription(tx, {
-    tenantId,
-    planId: plan.id,
-    stripeSubscriptionId: subscription.id,
-    status: subscription.status,
-  });
+  await upsertSubscription(
+    tx,
+    {
+      tenantId,
+      planId: plan.id,
+      stripeSubscriptionId: subscription.id,
+      status: subscription.status,
+    },
+    {
+      replaceOtherSubscription: ACTIVE_STATUSES.includes(subscription.status),
+    },
+  );
   await setTenantStripeCustomerId(
     tx,
     tenantId,

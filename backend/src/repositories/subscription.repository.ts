@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import type { Tx } from "../db/client";
 import { subscriptions } from "../db/schema";
 
@@ -9,6 +10,7 @@ export async function upsertSubscription(
     stripeSubscriptionId: string;
     status: string;
   },
+  options: { replaceOtherSubscription: boolean },
 ): Promise<void> {
   await tx
     .insert(subscriptions)
@@ -21,5 +23,11 @@ export async function upsertSubscription(
         status: subscription.status,
         updatedAt: new Date(),
       },
+      setWhere: options.replaceOtherSubscription
+        ? undefined
+        : eq(
+            subscriptions.stripeSubscriptionId,
+            subscription.stripeSubscriptionId,
+          ),
     });
 }

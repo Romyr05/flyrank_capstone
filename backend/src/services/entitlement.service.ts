@@ -5,7 +5,7 @@ import {
   type PlanRow,
 } from "../repositories/plan.repository";
 
-const ACTIVE_STATUSES = ["active", "trialing"];
+export const ACTIVE_STATUSES = ["active", "trialing"];
 const PAYMENT_PROBLEM_STATUSES = ["past_due", "unpaid"];
 
 export type Entitlement = {
