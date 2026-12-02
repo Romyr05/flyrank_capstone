@@ -1,6 +1,14 @@
 import { eq } from "drizzle-orm";
-import { db } from "../db/client";
+import { db, type Tx } from "../db/client";
 import { tenants } from "../db/schema";
+
+export async function lockTenant(tx: Tx, tenantId: string): Promise<void> {
+  await tx
+    .select({ id: tenants.id })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .for("update");
+}
 
 export async function findTenantIdByApiKeyHash(
   apiKeyHash: string,

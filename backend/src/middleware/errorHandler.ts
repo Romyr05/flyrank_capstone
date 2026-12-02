@@ -20,6 +20,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, next) => {
   // Expected failures thrown on purpose by our code.
   if (err instanceof AppError) {
     if (err.statusCode >= 500) console.error(err);
+    if (err.headers) res.set(err.headers);
     return sendError(res, err.statusCode, {
       code: err.code,
       message: err.message,
