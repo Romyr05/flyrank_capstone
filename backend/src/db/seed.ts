@@ -1,4 +1,5 @@
 import { inArray } from "drizzle-orm";
+import { env } from "../config/env";
 import { hashApiKey } from "../utils/apiKey";
 import { db, pool } from "./client";
 import { plans, tenants } from "./schema";
@@ -10,6 +11,7 @@ const planRows = [
     apiCallLimit: 1_000,
     tokenLimit: 100_000,
     monthlyPriceCents: 0,
+    stripePriceId: null,
   },
   {
     id: "pro",
@@ -17,6 +19,7 @@ const planRows = [
     apiCallLimit: 10_000,
     tokenLimit: 1_000_000,
     monthlyPriceCents: 2_000,
+    stripePriceId: env.STRIPE_PRO_PRICE_ID,
   },
 ];
 
