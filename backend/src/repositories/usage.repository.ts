@@ -28,7 +28,7 @@ export async function sumUsage(
   tenantId: string,
   start: Date,
   end: Date,
-): Promise<{ api_calls: number; ai_tokens: number }> {
+): Promise<{ api_calls: number; ai_tokens: number; cost_nanodollars: number }> {
   const [row] = await tx
     .select({
       api_calls: sql<number>`coalesce(sum(${usageEvents.apiCalls}), 0)`.mapWith(
@@ -36,6 +36,10 @@ export async function sumUsage(
       ),
       ai_tokens:
         sql<number>`coalesce(sum(${usageEvents.inputTokens} + ${usageEvents.outputTokens}), 0)`.mapWith(
+          Number,
+        ),
+      cost_nanodollars:
+        sql<number>`coalesce(sum(${usageEvents.costNanodollars}), 0)`.mapWith(
           Number,
         ),
     })
@@ -47,7 +51,7 @@ export async function sumUsage(
         lt(usageEvents.createdAt, end),
       ),
     );
-  return row ?? { api_calls: 0, ai_tokens: 0 };
+  return row ?? { api_calls: 0, ai_tokens: 0, cost_nanodollars: 0 };
 }
 
 export async function insertUsageEvent(
