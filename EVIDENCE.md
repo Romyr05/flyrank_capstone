@@ -132,8 +132,26 @@ Retry-After: 2562262
 {"tenant_id":"8083898b-5364-4f19-a3b4-c53ad0f339a4","plan":"free",…,"api_calls":{"used":1000,"limit":1000},"ai_tokens":{"used":100000,"limit":100000},"cost":{"token_cost_nanodollars":100000000,"token_cost_cents":10,"subscription_cents":0,"total_cents":10}}
 ```
 
-`402 PAYMENT_REQUIRED` (subscription `past_due` / `unpaid`) needs a subscription, so its proof comes with the Stripe
-integration.
+### Payment problem → 402 (tenant C, seeded `past_due` Pro subscription)
+
+Captured 2026-12-03. Tenant C is far below its Pro limits, but its subscription is `past_due`, so the request is
+blocked before the quota check and nothing is recorded:
+
+```
+$ curl -si $U/generate -H 'X-API-Key: demo_key_tenant_c' -H "$J" -H 'Idempotency-Key: ev-402' \
+    -d '{"input_tokens":10,"output_tokens":5}'
+HTTP/1.1 402 Payment Required
+{"error":{"code":"PAYMENT_REQUIRED","message":"Your subscription is past_due. Update your payment method to continue.","details":{"subscription_status":"past_due"}}}
+
+$ psql -c "select count(*) from usage_events … where tenant = 'Demo Tenant C'"
+0
+```
+
+`GET /usage` for tenant C (Pro limits, nothing used):
+
+```
+{"tenant_id":"6baee591-3868-4ab0-8b6b-9da43ebe3011","plan":"pro",…,"api_calls":{"used":0,"limit":10000},"ai_tokens":{"used":0,"limit":1000000},"cost":{"token_cost_nanodollars":0,"token_cost_cents":0,"subscription_cents":2000,"total_cents":2000}}
+```
 
 ## Stripe
 
